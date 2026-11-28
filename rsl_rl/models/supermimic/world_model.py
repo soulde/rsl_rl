@@ -17,7 +17,7 @@ class SuperMimicWorldModel(nn.Module):
         self.state_dim = 13 + 2 * num_joints
         self.in_dim = 13 + 2 * num_joints + num_joints + context_dim
         self.out_dim = 12 + 2 * num_joints
-        self.net = MLP(self.in_dim, self.out_dim, hidden_dims, activation="silu", layer_norm=True)
+        self.net = MLP(self.in_dim, self.out_dim, hidden_dims, activation="swish", layer_norm=True)
         nn.init.zeros_(self.net[-1].weight)
         nn.init.zeros_(self.net[-1].bias)
         self.in_norm = RunningNorm(self.in_dim)

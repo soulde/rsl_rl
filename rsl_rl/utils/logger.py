@@ -210,7 +210,8 @@ class Logger:
 
             # Log losses
             for key, value in loss_dict.items():
-                self.writer.add_scalar(f"Loss/{key}", value, it)
+                tag = key if "/" in key else f"Loss/{key}"
+                self.writer.add_scalar(tag, value, it)
             self.writer.add_scalar("Loss/learning_rate", learning_rate, it)
 
             # Log std
@@ -262,7 +263,10 @@ class Logger:
 
             # Print losses
             for key, value in loss_dict.items():
-                log_string += f"""{f"Mean {key} loss:":>{pad}} {value:.4f}\n"""
+                if "/" in key:
+                    log_string += f"""{f"{key}:":>{pad}} {value:.4f}\n"""
+                else:
+                    log_string += f"""{f"Mean {key} loss:":>{pad}} {value:.4f}\n"""
 
             # Print rewards and episode length
             if len(self.rewbuffer) > 0:

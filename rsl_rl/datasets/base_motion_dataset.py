@@ -10,6 +10,7 @@ import re
 import torch
 from abc import ABC, abstractmethod
 
+from .task_filter import filter_motion_files
 from .amp_features import amp_features_to_heading_frame, amp_features_to_body_frame
 from .reference_sampler import ReferenceStateSampler, UniformReferenceStateSampler
 
@@ -39,6 +40,7 @@ class BaseMotionDataset(ABC):
         require_transitions: bool = True,
         amp_coordinate_frame: str = "world",
         marker_body_points: dict | None = None,
+        task_name: str | None = None,
     ):
         if amp_coordinate_frame not in ("world", "heading", "body"):
             raise ValueError("amp_coordinate_frame must be 'world', 'heading', or 'body'")
@@ -54,6 +56,7 @@ class BaseMotionDataset(ABC):
         canonical_body_names = list(body_names) if body_names is not None else None
         discovered_count = len(glob.glob(os.path.join(motion_dir, "*.npz")))
         selected_files = self._select_motion_files(motion_dir, motion_file_pattern, motion_files)
+        selected_files = filter_motion_files(motion_dir, selected_files, task_name)
         print(f"[AMP] Selected {len(selected_files)} of {discovered_count} NPZ files in {motion_dir}")
         for motion_file in selected_files:
             motion = self._load_motion_file(motion_file, body_names=body_names, joint_names=joint_names)

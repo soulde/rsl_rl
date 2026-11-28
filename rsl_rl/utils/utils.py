@@ -32,10 +32,10 @@ def get_param(param: Any, idx: int) -> Any:
 
 
 def resolve_nn_activation(act_name: str) -> torch.nn.Module:
-    """Resolve the activation function from the name.
+    """Resolve a stateless activation function from its case-insensitive name.
 
-    Valid activation function names are: ``"elu"``, ``"selu"``, ``"relu"``, ``"crelu"``, ``"lrelu"``, ``"tanh"``,
-    ``"sigmoid"``, ``"softplus"``, ``"gelu"``, ``"swish"``, ``"mish"``, ``"identity"``.
+    ``silu`` and ``swish`` are both supported spellings for :class:`torch.nn.SiLU`;
+    the standard Swish function with beta=1 has the same formula as SiLU.
 
     Args:
         act_name: Name of the activation function.
@@ -50,13 +50,21 @@ def resolve_nn_activation(act_name: str) -> torch.nn.Module:
         "elu": torch.nn.ELU(),
         "selu": torch.nn.SELU(),
         "relu": torch.nn.ReLU(),
+        "relu6": torch.nn.ReLU6(),
         "crelu": torch.nn.CELU(),
         "lrelu": torch.nn.LeakyReLU(),
+        "leaky_relu": torch.nn.LeakyReLU(),
+        "hardtanh": torch.nn.Hardtanh(),
         "tanh": torch.nn.Tanh(),
+        "tanhshrink": torch.nn.Tanhshrink(),
         "sigmoid": torch.nn.Sigmoid(),
+        "hardsigmoid": torch.nn.Hardsigmoid(),
         "softplus": torch.nn.Softplus(),
+        "softsign": torch.nn.Softsign(),
         "gelu": torch.nn.GELU(),
+        "silu": torch.nn.SiLU(),
         "swish": torch.nn.SiLU(),
+        "hardswish": torch.nn.Hardswish(),
         "mish": torch.nn.Mish(),
         "identity": torch.nn.Identity(),
     }
