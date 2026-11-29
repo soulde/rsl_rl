@@ -14,6 +14,7 @@ import torch.optim as optim
 from collections.abc import Callable
 from tensordict import TensorDict
 
+from rsl_rl.datasets import BaseMotionDataset
 from rsl_rl.env import VecEnv
 from rsl_rl.extensions import resolve_rnd_config, resolve_symmetry_config
 from rsl_rl.models import MLPModel
@@ -113,6 +114,7 @@ class AMP(PPO):
         amp_observation_dim: int,
         collect_reference_motions: Callable[[int], torch.Tensor],
         reference_frame_sampler: Callable[[int], dict[str, torch.Tensor]] | None = None,
+        reference_motion_dataset: BaseMotionDataset | None = None,
         reference_state_initialization: bool = False,
         discriminator_hidden_dims: tuple[int, ...] | list[int] = (1024, 512),
         discriminator_activation: str = "relu",
@@ -132,6 +134,7 @@ class AMP(PPO):
         self.amp_observation_groups = amp_observation_groups
         self.collect_reference_motions = collect_reference_motions
         self._reference_frame_sampler = reference_frame_sampler
+        self.reference_motion_dataset = reference_motion_dataset
         self.reference_state_initialization = reference_state_initialization
         self.discriminator_batch_size = discriminator_batch_size
         self.discriminator_updates = discriminator_updates
@@ -243,10 +246,7 @@ class AMP(PPO):
             predictions = self.discriminator(self._normalize_amp_transitions(amp_transitions))
             self.style_rewards = compute_amp_reward(predictions).squeeze(-1)
             self.style_rewards = self.style_rewards.masked_fill(~valid_mask, 0.0)
-            combined_rewards = (
-                self.task_reward_scale * rewards
-                + self.style_reward_scale * self.style_rewards
-            )
+            combined_rewards = self.task_reward_scale * rewards + self.style_reward_scale * self.style_rewards
         extras["amp_style_reward"] = self.style_rewards.mean()
         extras["amp_task_reward"] = rewards.mean()
         super().process_env_step(obs, combined_rewards, dones, extras)
@@ -326,13 +326,9 @@ class AMP(PPO):
             # layout); the in-loss all-layer term stays available but
             # defaults off.
             if self.discriminator_weight_decay_scale:
-                all_weights = torch.cat(
-                    [
-                        module.weight.flatten()
-                        for module in self.discriminator.modules()
-                        if isinstance(module, nn.Linear)
-                    ]
-                )
+                all_weights = torch.cat([
+                    module.weight.flatten() for module in self.discriminator.modules() if isinstance(module, nn.Linear)
+                ])
                 loss = loss + self.discriminator_weight_decay_scale * all_weights.square().sum()
             loss = self.discriminator_loss_scale * loss
 
@@ -365,14 +361,12 @@ class AMP(PPO):
 
     def save(self) -> dict:
         saved_dict = super().save()
-        saved_dict.update(
-            {
-                "amp_discriminator_state_dict": self.discriminator.state_dict(),
-                "amp_discriminator_optimizer_state_dict": self.discriminator_optimizer.state_dict(),
-                "amp_normalizer_state_dict": self.amp_normalizer.state_dict(),
-                "amp_replay_buffer_state_dict": self.amp_replay_buffer.state_dict(),
-            }
-        )
+        saved_dict.update({
+            "amp_discriminator_state_dict": self.discriminator.state_dict(),
+            "amp_discriminator_optimizer_state_dict": self.discriminator_optimizer.state_dict(),
+            "amp_normalizer_state_dict": self.amp_normalizer.state_dict(),
+            "amp_replay_buffer_state_dict": self.amp_replay_buffer.state_dict(),
+        })
         return saved_dict
 
     def load(self, loaded_dict: dict, load_cfg: dict | None, strict: bool) -> bool:
@@ -470,6 +464,7 @@ class AMP(PPO):
             amp_observation_dim=amp_dim,
             collect_reference_motions=motion_dataset.sample_amp_observations,
             reference_frame_sampler=motion_dataset.sample_reference_frames,
+            reference_motion_dataset=motion_dataset,
             device=device,
             **cfg["algorithm"],
             **amp_params,

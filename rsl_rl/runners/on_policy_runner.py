@@ -17,6 +17,64 @@ from rsl_rl.utils import check_nan, resolve_callable
 from rsl_rl.utils.logger import Logger
 
 
+def _nonfinite_reward_term_summary(env: VecEnv) -> str:
+    """Describe non-finite raw reward terms exposed by a manager-based environment."""
+    unwrapped = getattr(env, "unwrapped", env)
+    reward_manager = getattr(unwrapped, "reward_manager", None)
+    if reward_manager is None:
+        return ""
+    term_names = getattr(reward_manager, "_term_names", ())
+    step_rewards = getattr(reward_manager, "_step_reward", None)
+    if step_rewards is None or step_rewards.ndim != 2 or len(term_names) != step_rewards.shape[1]:
+        return ""
+    details = []
+    bad_env_ids = set()
+    for index, name in enumerate(term_names):
+        invalid = ~torch.isfinite(step_rewards[:, index])
+        if invalid.any():
+            env_ids = invalid.nonzero(as_tuple=False).flatten()
+            bad_env_ids.update(env_ids[:8].tolist())
+            details.append(f"{name}: {int(invalid.sum().item())} envs (examples {env_ids[:8].tolist()})")
+    summary = "; ".join(details)
+
+    scene = getattr(unwrapped, "scene", None)
+    if bad_env_ids and scene is not None:
+        try:
+            robot = scene["robot"]
+        except (KeyError, TypeError):
+            robot = None
+        data = getattr(robot, "data", None)
+        if data is not None:
+            env_ids = sorted(bad_env_ids)[:4]
+            state_details = []
+            for name in (
+                "joint_pos",
+                "joint_vel",
+                "root_pos_w",
+                "root_link_lin_vel_w",
+                "root_link_ang_vel_w",
+            ):
+                value = getattr(data, name, None)
+                value = getattr(value, "torch", value)
+                if isinstance(value, torch.Tensor) and value.ndim >= 1:
+                    state_details.append(f"{name}={value[env_ids].detach().cpu().tolist()}")
+            joint_names = getattr(robot, "joint_names", None)
+            if joint_names is not None:
+                state_details.append(f"joint_names={list(joint_names)}")
+            if state_details:
+                summary += f"; robot state at envs {env_ids}: " + "; ".join(state_details)
+
+    reference = getattr(unwrapped, "_amp_rsi_last_reference", None)
+    reference_env_ids = getattr(unwrapped, "_amp_rsi_last_reference_env_ids", None)
+    if reference and isinstance(reference_env_ids, torch.Tensor):
+        env_id_to_row = {int(env_id): row for row, env_id in enumerate(reference_env_ids.tolist())}
+        rows = [env_id_to_row[env_id] for env_id in sorted(bad_env_ids)[:4] if env_id in env_id_to_row]
+        if rows:
+            ref_details = [f"{name}={value[rows].detach().cpu().tolist()}" for name, value in reference.items()]
+            summary += "; RSI reference at bad envs: " + "; ".join(ref_details)
+    return summary
+
+
 class OnPolicyRunner:
     """On-policy runner for reinforcement learning algorithms."""
 
@@ -44,6 +102,10 @@ class OnPolicyRunner:
             if not callable(sample_rsi):
                 raise RuntimeError("Reference-state initialization is enabled but the algorithm has no sample_rsi API")
             self.env.unwrapped._amp_rsi_sampler = sample_rsi
+            reference_motion_dataset = getattr(self.alg, "reference_motion_dataset", None)
+            if reference_motion_dataset is None:
+                raise RuntimeError("Reference-state initialization requires the AMP reference motion dataset")
+            self.env.unwrapped._amp_rsi_motion_dataset = reference_motion_dataset
             # The environment creates an initial observation before the agent
             # exists. Reset after registering the sampler so the first rollout
             # also starts from a reference motion.
@@ -97,7 +159,13 @@ class OnPolicyRunner:
                     obs, rewards, dones, extras = self.env.step(actions.to(self.env.device))
                     # Check for NaN values from the environment
                     if self.cfg.get("check_for_nan", True):
-                        check_nan(obs, rewards, dones)
+                        try:
+                            check_nan(obs, rewards, dones)
+                        except ValueError as error:
+                            term_summary = _nonfinite_reward_term_summary(self.env)
+                            if term_summary:
+                                raise ValueError(f"{error}\nNon-finite reward terms: {term_summary}") from error
+                            raise
                     # Move to device
                     obs, rewards, dones = (obs.to(self.device), rewards.to(self.device), dones.to(self.device))
                     # Process the step

@@ -113,10 +113,63 @@ class BaseMotionDataset(ABC):
 
         observations = [self._all_observations(motion).to(device) for motion in self.motions]
         self.transitions = torch.cat([torch.cat((obs[:-1], obs[1:]), dim=-1) for obs in observations])
+        self._unvalidated_transitions = self.transitions
+        self._unvalidated_frame_indices = tuple(self.frame_indices)
         if self.transitions.shape[-1] % 2:
             raise RuntimeError("AMP expert transitions must contain equally sized current and next observations")
         self._motion_observation_dim = self.transitions.shape[-1] // 2
         print(f"[AMP] Preloaded {len(self.transitions)} expert transitions on {device}")
+
+    def set_validate(
+        self,
+        mask: torch.Tensor,
+        reference_state_fields: dict[str, list[torch.Tensor]] | None = None,
+    ) -> None:
+        """Restrict AMP/RSI transitions and attach frame-aligned reset-state fields."""
+        mask = torch.as_tensor(mask, device=self._unvalidated_transitions.device)
+        if mask.dtype != torch.bool or mask.shape != (len(self._unvalidated_frame_indices),):
+            raise ValueError(
+                f"Validation mask must have shape ({len(self._unvalidated_frame_indices)},) and bool dtype"
+            )
+        if not mask.any():
+            raise ValueError("Validation mask must retain at least one valid AMP transition")
+
+        reference_state_fields = reference_state_fields or {}
+        normalized_fields = {}
+        reserved_names = {
+            "amp_obs",
+            "amp_next_obs",
+            "joint_pos",
+            "joint_vel",
+            "root_pos",
+            "root_quat_xyzw",
+            "root_lin_vel",
+            "root_ang_vel",
+        }
+        for name, motion_values in reference_state_fields.items():
+            if name in reserved_names:
+                raise ValueError(f"Reference state field name is reserved: {name}")
+            if len(motion_values) != len(self.motions):
+                raise ValueError(f"Reference state field {name!r} must provide one tensor per motion")
+            values = []
+            for motion, value in zip(self.motions, motion_values, strict=True):
+                value = torch.as_tensor(value, device=self._unvalidated_transitions.device)
+                if value.ndim == 0 or value.shape[0] != motion["joint_pos"].shape[0]:
+                    raise ValueError(f"Reference state field {name!r} must be frame-aligned for every motion")
+                values.append(value)
+            normalized_fields[name] = values
+
+        keep = mask.cpu().tolist()
+        self.validation_mask = mask
+        self._reference_state_fields = normalized_fields
+        self.frame_indices = [
+            frame for frame, valid in zip(self._unvalidated_frame_indices, keep, strict=True) if valid
+        ]
+        self.transitions = self._unvalidated_transitions[mask]
+        print(
+            f"[AMP] Motion validation retained {len(self.frame_indices)} "
+            f"of {len(self._unvalidated_frame_indices)} transitions"
+        )
 
     @staticmethod
     def _select_motion_files(motion_dir, motion_file_pattern, motion_files):
@@ -188,8 +241,7 @@ class BaseMotionDataset(ABC):
             return
         if motion["joint_pos"].shape[-1] != len(joint_names):
             raise ValueError(
-                f"AMP joint contract has {len(joint_names)} names but "
-                f"{motion['joint_pos'].shape[-1]} columns"
+                f"AMP joint contract has {len(joint_names)} names but {motion['joint_pos'].shape[-1]} columns"
             )
         source_joint_names = motion.get("joint_names")
         if source_joint_names is None:
@@ -225,6 +277,7 @@ class BaseMotionDataset(ABC):
                 "root_quat_xyzw": self.motions[0]["body_quat_xyzw"][:0, 0],
                 "root_lin_vel": self.motions[0]["body_lin_vel_w"][:0, 0],
                 "root_ang_vel": self.motions[0]["body_ang_vel_w"][:0, 0],
+                **{name: values[0][:0] for name, values in getattr(self, "_reference_state_fields", {}).items()},
             }
 
         transition_ids = torch.randint(len(self.frame_indices), (batch_size,), device=self.transitions.device)
@@ -266,6 +319,15 @@ class BaseMotionDataset(ABC):
                     source = source.clone()
                     source[:, :2] -= motion[motion_field][0, body_index, :2]
                 sampled[output_name][output_ids] = source
+            for name, values_by_motion in getattr(self, "_reference_state_fields", {}).items():
+                value = values_by_motion[motion_index]
+                output_ids = torch.tensor([pair[0] for pair in frame_pairs], device=self.transitions.device)
+                frame_ids = torch.tensor([pair[1] for pair in frame_pairs], device=self.transitions.device)
+                sampled.setdefault(
+                    name,
+                    torch.empty((batch_size, *value.shape[1:]), dtype=value.dtype, device=self.transitions.device),
+                )
+                sampled[name][output_ids] = value[frame_ids]
         return sampled
 
     def _get_observation(self, motion, frame_idx):
@@ -283,9 +345,12 @@ class BaseMotionDataset(ABC):
         # quaternions have already been normalized to the explicit XYZW field.
         root_rotation = _quat_xyzw_to_matrix_batch(motion["body_quat_xyzw"][:, 0])
         body_offsets = key_body_pos - root_pos
-        body_pos_relative = torch.matmul(
-            root_rotation.transpose(-1, -2), body_offsets.transpose(-1, -2)
-        ).transpose(-1, -2).flatten(start_dim=1)
+        body_pos_relative = (
+            torch
+            .matmul(root_rotation.transpose(-1, -2), body_offsets.transpose(-1, -2))
+            .transpose(-1, -2)
+            .flatten(start_dim=1)
+        )
         if self.observation_profile == "chocolate":
             root_lin_vel_local = torch.matmul(root_rotation.transpose(-1, -2), motion["body_lin_vel_w"][:, 0, :, None])
             root_ang_vel_local = torch.matmul(root_rotation.transpose(-1, -2), motion["body_ang_vel_w"][:, 0, :, None])
@@ -322,9 +387,15 @@ def _quat_xyzw_to_matrix_batch(quaternion: torch.Tensor) -> torch.Tensor:
     x, y, z, w = quaternion.unbind(-1)
     return torch.stack(
         (
-            1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w),
-            2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w),
-            2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y),
+            1 - 2 * (y * y + z * z),
+            2 * (x * y - z * w),
+            2 * (x * z + y * w),
+            2 * (x * y + z * w),
+            1 - 2 * (x * x + z * z),
+            2 * (y * z - x * w),
+            2 * (x * z - y * w),
+            2 * (y * z + x * w),
+            1 - 2 * (x * x + y * y),
         ),
         dim=-1,
     ).reshape(*quaternion.shape[:-1], 3, 3)

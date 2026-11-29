@@ -1,5 +1,6 @@
-import torch
 import numpy as np
+import torch
+
 import pytest
 
 from rsl_rl.algorithms.amp import AmpReplayBuffer, compute_amp_reward, valid_amp_transition_mask
@@ -13,14 +14,40 @@ def test_beyondmimic_motion_dataset_uses_shared_base():
 
 
 SOMA_TEST_BODY_NAMES = [
-    "base_link", "waist_z_link", "waist_x_link", "body",
-    "left_shoulder_y_link", "left_shoulder_x_link", "left_shoulder_z_link", "left_elbow_link",
-    "left_wrist_z_link", "left_wrist_y_link", "left_wrist_x_link",
-    "right_shoulder_y_link", "right_shoulder_x_link", "right_shoulder_z_link", "right_elbow_link",
-    "right_wrist_z_link", "right_wrist_y_link", "right_wrist_x_link", "neck_link", "head_link",
-    "left_hip_y_link", "left_hip_x_link", "left_hip_z_link", "left_knee_link", "left_ankle_y_link",
-    "left_ankle_x_link", "left_toe_link", "right_hip_y_link", "right_hip_x_link", "right_hip_z_link",
-    "right_knee_link", "right_ankle_y_link", "right_ankle_x_link", "right_toe_link",
+    "base_link",
+    "waist_z_link",
+    "waist_x_link",
+    "body",
+    "left_shoulder_y_link",
+    "left_shoulder_x_link",
+    "left_shoulder_z_link",
+    "left_elbow_link",
+    "left_wrist_z_link",
+    "left_wrist_y_link",
+    "left_wrist_x_link",
+    "right_shoulder_y_link",
+    "right_shoulder_x_link",
+    "right_shoulder_z_link",
+    "right_elbow_link",
+    "right_wrist_z_link",
+    "right_wrist_y_link",
+    "right_wrist_x_link",
+    "neck_link",
+    "head_link",
+    "left_hip_y_link",
+    "left_hip_x_link",
+    "left_hip_z_link",
+    "left_knee_link",
+    "left_ankle_y_link",
+    "left_ankle_x_link",
+    "left_toe_link",
+    "right_hip_y_link",
+    "right_hip_x_link",
+    "right_hip_z_link",
+    "right_knee_link",
+    "right_ankle_y_link",
+    "right_ankle_x_link",
+    "right_toe_link",
 ]
 
 
@@ -53,7 +80,9 @@ def test_soma_motion_dataset_requires_embedded_name_contract(tmp_path):
     np.savez(tmp_path / "missing_names.npz", **payload)
 
     with pytest.raises(ValueError, match="SOMA.*joint_names.*body_names"):
-        SomaMotionDataset(str(tmp_path), amp_observation_dim=20, body_names=SOMA_TEST_BODY_NAMES, joint_names=["joint_a", "joint_b"])
+        SomaMotionDataset(
+            str(tmp_path), amp_observation_dim=20, body_names=SOMA_TEST_BODY_NAMES, joint_names=["joint_a", "joint_b"]
+        )
 
 
 def test_soma_motion_dataset_accepts_configured_body_order_and_keeps_adjacent_frames(tmp_path):
@@ -134,7 +163,9 @@ def test_soma_motion_dataset_rejects_body_name_mismatch(tmp_path):
     _write_soma_npz(tmp_path / "walk.npz", body_names=mismatched)
 
     with pytest.raises(ValueError, match="body_names"):
-        SomaMotionDataset(str(tmp_path), amp_observation_dim=20, body_names=SOMA_TEST_BODY_NAMES, joint_names=["joint_a", "joint_b"])
+        SomaMotionDataset(
+            str(tmp_path), amp_observation_dim=20, body_names=SOMA_TEST_BODY_NAMES, joint_names=["joint_a", "joint_b"]
+        )
 
 
 def test_amp_motion_dataset_format_selects_soma_and_defaults_to_beyondmimic():
@@ -349,10 +380,10 @@ def test_motion_dataset_preloads_vectorized_transitions(tmp_path):
 
     assert len(dataset.transitions) == len(dataset)
     for frame_idx in range(len(dataset)):
-        expected = torch.cat(
-            [dataset._get_observation(dataset.motions[0], frame_idx),
-             dataset._get_observation(dataset.motions[0], frame_idx + 1)]
-        )
+        expected = torch.cat([
+            dataset._get_observation(dataset.motions[0], frame_idx),
+            dataset._get_observation(dataset.motions[0], frame_idx + 1),
+        ])
         assert torch.allclose(dataset.transitions[frame_idx], expected, atol=1e-5)
     sample = dataset.sample_amp_observations(64)
     assert sample.shape == (64, 40)
@@ -368,6 +399,69 @@ def test_motion_dataset_preloads_vectorized_transitions(tmp_path):
     assert empty_reference["amp_obs"].shape == (0, 20)
     assert empty_reference["amp_next_obs"].shape == (0, 20)
     assert empty_reference["joint_pos"].shape == (0, 2)
+
+
+def test_motion_dataset_set_validate_filters_aligned_expert_and_reference_samples(tmp_path):
+    root_quat = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    np.savez(
+        tmp_path / "walk.npz",
+        fps=np.array([50]),
+        joint_pos=np.arange(10, dtype=np.float32).reshape(5, 2),
+        joint_vel=np.zeros((5, 2), dtype=np.float32),
+        body_pos_w=np.zeros((5, 2, 3), dtype=np.float32),
+        body_quat_w=np.tile(root_quat, (5, 2, 1)),
+        body_lin_vel_w=np.zeros((5, 2, 3), dtype=np.float32),
+        body_ang_vel_w=np.zeros((5, 2, 3), dtype=np.float32),
+    )
+    dataset = MotionDataset(str(tmp_path), amp_observation_dim=17, key_body_names=["foot"], body_names=["base", "foot"])
+
+    motor_positions = [torch.arange(10, dtype=torch.float32).reshape(5, 2)]
+    motor_velocities = [torch.arange(15, dtype=torch.float32).reshape(5, 3)]
+    dataset.set_validate(
+        torch.tensor([False, True, False, True]),
+        reference_state_fields={
+            "motor_joint_pos": motor_positions,
+            "motor_joint_vel": motor_velocities,
+        },
+    )
+
+    assert len(dataset) == 2
+    assert dataset.frame_indices == [(0, 1), (0, 3)]
+    assert dataset.transitions.shape[0] == 2
+    expected = torch.stack([
+        torch.cat((
+            dataset._get_observation(dataset.motions[0], frame),
+            dataset._get_observation(dataset.motions[0], frame + 1),
+        ))
+        for _, frame in dataset.frame_indices
+    ])
+    assert torch.equal(dataset.transitions, expected)
+    reference = dataset.sample_reference_frames(128)
+    assert set(reference["joint_pos"][:, 0].tolist()) == {2.0, 6.0}
+    assert set(map(tuple, reference["motor_joint_pos"].tolist())) == {(2.0, 3.0), (6.0, 7.0)}
+    assert set(map(tuple, reference["motor_joint_vel"].tolist())) == {(3.0, 4.0, 5.0), (9.0, 10.0, 11.0)}
+    empty_reference = dataset.sample_reference_frames(0)
+    assert empty_reference["motor_joint_pos"].shape == (0, 2)
+    assert empty_reference["motor_joint_vel"].shape == (0, 3)
+
+
+def test_motion_dataset_set_validate_rejects_wrong_or_empty_mask(tmp_path):
+    np.savez(
+        tmp_path / "walk.npz",
+        fps=np.array([50]),
+        joint_pos=np.zeros((3, 1), dtype=np.float32),
+        joint_vel=np.zeros((3, 1), dtype=np.float32),
+        body_pos_w=np.zeros((3, 1, 3), dtype=np.float32),
+        body_quat_w=np.tile(np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32), (3, 1, 1)),
+        body_lin_vel_w=np.zeros((3, 1, 3), dtype=np.float32),
+        body_ang_vel_w=np.zeros((3, 1, 3), dtype=np.float32),
+    )
+    dataset = MotionDataset(str(tmp_path))
+
+    with pytest.raises(ValueError, match="mask must have shape"):
+        dataset.set_validate(torch.ones(3, dtype=torch.bool))
+    with pytest.raises(ValueError, match="at least one valid"):
+        dataset.set_validate(torch.zeros(2, dtype=torch.bool))
 
 
 def test_motion_dataset_rejects_joint_contract_mismatch(tmp_path):

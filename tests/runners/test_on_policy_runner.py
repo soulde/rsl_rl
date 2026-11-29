@@ -14,6 +14,7 @@ from tensordict import TensorDict
 
 from rsl_rl.env import VecEnv
 from rsl_rl.runners import OnPolicyRunner
+from rsl_rl.runners.on_policy_runner import _nonfinite_reward_term_summary
 
 NUM_ENVS = 4
 OBS_DIM = 8
@@ -48,6 +49,16 @@ class DummyEnv(VecEnv):
         rewards = torch.randn(self.num_envs, device=self.device)
         extras = {"time_outs": torch.zeros(self.num_envs, device=self.device)}
         return obs, rewards, dones, extras
+
+
+def test_nonfinite_reward_term_summary_names_bad_terms_and_envs() -> None:
+    class RewardManager:
+        _term_names = ("track_speed", "joint_acc")
+        _step_reward = torch.tensor([[1.0, 0.0], [float("nan"), 2.0], [float("nan"), 3.0]])
+
+    env = type("Env", (), {"reward_manager": RewardManager()})()
+
+    assert _nonfinite_reward_term_summary(env) == "track_speed: 2 envs (examples [1, 2])"
 
 
 def _make_train_cfg(model_type: str = "mlp") -> dict:
